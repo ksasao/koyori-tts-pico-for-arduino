@@ -4,7 +4,7 @@ Copyright 2026 ksasao
 This product is a derivative of the Koyori-TTS Pico runtime
 (https://koyori.yosbase.dev/pico/), licensed under the Apache License 2.0.
 Changes: the JavaScript kana frontend, acoustic model inference and waveform
-synthesizer were rewritten in C++ for the ATmega328P with fixed-point
+synthesizer were rewritten in C++ for the ATmega328P and ATmega32U4 with fixed-point
 arithmetic, an 8 kHz pulse overlap-add vocoder and real-time PWM playback.
 The model data and generated speech are NOT covered by the Apache License.
 See LICENSE.md.

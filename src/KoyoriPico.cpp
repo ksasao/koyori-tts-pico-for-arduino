@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Koyori-TTS Pico (Apache-2.0, Copyright 2026 yossy and contributors) を、
-// koyori-tts-pico-for-msx のZ80版をもとにATmega328P向けに移植したもの。
+// koyori-tts-pico-for-msx のZ80版をもとにATmega328P / ATmega32U4向けに移植したもの。
 //
 // 16ms (128標本) ごとに特徴量を推論し、1周期分の応答を重ね合わせて8kHzの波形を作る。
 // 波形は256標本のリングバッファに書き、半分を再生している間に残り半分を計算する。
@@ -8,8 +8,8 @@
 #include "KoyoriPico.h"
 #include "koyori_tables.h"
 
-#if !defined(__AVR_ATmega328P__) || F_CPU != 16000000UL
-#error "KoyoriPico supports only ATmega328P at 16 MHz (Arduino Uno R3, Nano, ...)"
+#if !(defined(__AVR_ATmega328P__) || defined(__AVR_ATmega32U4__)) || F_CPU != 16000000UL
+#error "KoyoriPico supports only ATmega328P and ATmega32U4 at 16 MHz (Arduino Uno R3, Nano, Leonardo, Micro, ...)"
 #endif
 
 #if KOYORI_MAX_PHONES > 254
@@ -39,14 +39,56 @@ static uint8_t maxLevel;
 
 // -------------------------------------------------------------------- 再生 ----
 static volatile uint16_t playPos;       // 次に再生する標本の通し番号。下位8bitがリングの位置
-static uint8_t curOut, nextOut, halfStep;
+static uint8_t curOut, nextOut, halfStep;  // curOut: 直前の標本、nextOut: 次の割り込みで出す値
 enum { PWM_TOP = 250, SILENCE = 125 };  // PWMは250クロック周期 (64kHz)。4周期でちょうど半標本になる
 
-// 16kHz。標本と、隣の標本との中点を交互に出す
-ISR(TIMER2_COMPA_vect) {
+// 16kHzの割り込みを作るタイマー。D9 (OC1A) のPWMはどのボードもタイマー1が作る
+#if defined(__AVR_ATmega32U4__)         // Leonardo, Micro: タイマー2がないのでタイマー3を使う
+#define TICK_vect TIMER3_COMPA_vect
+static inline void tickSetup() {
+  TCCR3A = 0;
+  TCCR3B = _BV(WGM32) | _BV(CS30);
+  OCR3A = 999;                          // 16MHz / 1000 = 16kHz
+}
+static inline void tickRestore() {      // Arduino の init() と同じ設定
+  TCCR3A = _BV(WGM30);
+  TCCR3B = _BV(CS31) | _BV(CS30);
+}
+static inline void tickStart() {
+  TCNT3 = 0;
+  TCNT1 = 0;
+  TIFR3 = _BV(OCF3A);
+  TIMSK3 = _BV(OCIE3A);
+}
+static inline void tickStop() { TIMSK3 = 0; }
+#else                                   // Uno, Nano
+#define TICK_vect TIMER2_COMPA_vect
+static inline void tickSetup() {
+  TCCR2A = _BV(WGM21);
+  TCCR2B = _BV(CS21);
+  OCR2A = 124;                          // 16MHz / 8 / 125 = 16kHz
+}
+static inline void tickRestore() {      // Arduino の init() と同じ設定
+  TCCR2A = _BV(WGM20);
+  TCCR2B = _BV(CS22);
+}
+static inline void tickStart() {
+  GTCCR = _BV(PSRASY);
+  TCNT2 = 0;
+  TCNT1 = 0;
+  TIFR2 = _BV(OCF2A);
+  TIMSK2 = _BV(OCIE2A);
+}
+static inline void tickStop() { TIMSK2 = 0; }
+#endif
+
+// 16kHz。隣の標本との中点と、標本を交互に出す。
+// 他の割り込み (millis、USB) に待たされても次のPWM周期までに書けるよう、計算済みの値を先に書く
+ISR(TICK_vect) {
+  OCR1AL = nextOut;
   if (halfStep) {
     halfStep = 0;
-    OCR1AL = curOut = nextOut;
+    nextOut = curOut;
     return;
   }
   halfStep = 1;
@@ -56,12 +98,12 @@ ISR(TIMER2_COMPA_vect) {
   *p = 0;                               // 読んだ場所は次の重ね合わせのために消す
   playPos = pos + 1;
   uint8_t s = v < 0 ? 0 : v >= PWM_TOP * 16 ? (uint8_t)PWM_TOP : (uint8_t)((uint16_t)(v << 4) >> 8);
-  nextOut = s;
-  OCR1AL = (uint8_t)(((uint16_t)curOut + s) >> 1);
+  nextOut = (uint8_t)(((uint16_t)curOut + s) >> 1);
+  curOut = s;
 }
 
 void KoyoriPicoClass::begin() {
-  TIMSK2 = 0;
+  tickStop();
   OCR1A = 0;
   TCCR1A = _BV(COM1A1) | _BV(WGM11);    // 高速PWM、上限は ICR1
   TCCR1B = _BV(WGM13) | _BV(WGM12) | _BV(CS10);
@@ -71,9 +113,7 @@ void KoyoriPicoClass::begin() {
     OCR1A = i + 1;
     delayMicroseconds(1000);
   }
-  TCCR2A = _BV(WGM21);
-  TCCR2B = _BV(CS21);
-  OCR2A = 124;                          // 16MHz / 8 / 125 = 16kHz
+  tickSetup();
   ready = true;
 }
 
@@ -87,8 +127,7 @@ void KoyoriPicoClass::end() {
   pinMode(9, INPUT);
   TCCR1A = _BV(WGM10);                  // Arduino の init() と同じ設定
   TCCR1B = _BV(CS11) | _BV(CS10);
-  TCCR2A = _BV(WGM20);
-  TCCR2B = _BV(CS22);
+  tickRestore();
 }
 
 static void startPlay() {
@@ -99,11 +138,7 @@ static void startPlay() {
   // 割り込みの遅れが多少変わっても、出力が切り替わる時刻は一定になる
   uint8_t sreg = SREG;
   cli();
-  GTCCR = _BV(PSRASY);
-  TCNT2 = 0;
-  TCNT1 = 0;
-  TIFR2 = _BV(OCF2A);
-  TIMSK2 = _BV(OCIE2A);
+  tickStart();
   SREG = sreg;
 }
 
@@ -557,7 +592,7 @@ bool KoyoriPicoClass::speak(const char *text, bool flash) {
   }
 done:
   while (playing && (int16_t)(played() - (start + 57)) < 0) {}   // 最後の応答の裾まで再生する
-  TIMSK2 = 0;
+  tickStop();
   OCR1A = SILENCE;
   return true;
 }

@@ -7,8 +7,8 @@
 //     KoyoriPico.say(F("こんにちわ。"));
 //   }
 //
-// 対象: ATmega328P 16MHz (Arduino Uno R3, Nano など)
-// 使う資源: D9、タイマー1 (PWM)、タイマー2 (16kHzの割り込み)
+// 対象: ATmega328P 16MHz (Arduino Uno R3, Nano など)、ATmega32U4 16MHz (Leonardo, Micro など)
+// 使う資源: D9、タイマー1 (PWM)、タイマー2 または 3 (16kHzの割り込み。3は32U4の場合)
 #pragma once
 #include <Arduino.h>
 
@@ -25,7 +25,7 @@ class KoyoriPicoClass {
   bool say(const char *text) { return speak(text, false); }
   bool say(const String &text) { return speak(text.c_str(), false); }
   bool say(const __FlashStringHelper *text) { return speak(reinterpret_cast<const char *>(text), true); }
-  // タイマー1と2をArduinoの初期設定に戻し、D9を入力にする。再び使うときは begin() を呼ぶ
+  // 使ったタイマーをArduinoの初期設定に戻し、D9を入力にする。再び使うときは begin() を呼ぶ
   void end();
   // 直前の say() で計算が再生に間に合わなかったフレームの数 (通常は0)
   uint16_t underruns() const { return late; }

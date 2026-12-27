@@ -1,11 +1,11 @@
 # KoyoriPico – Koyori-TTS Pico for Arduino
 
-Arduino Uno（ATmega328P、16MHz）単体で日本語を読み上げる音声合成ライブラリです。かなとローマ字の文を、外部の音声ICや通信を使わずに実時間で音声にします。
+Arduino Uno R3やLeonardo単体で日本語を読み上げる音声合成ライブラリです。かなとローマ字の文を、外部の音声ICや通信を使わずに実時間で音声にします。
 
 [Koyori-TTS Pico](https://koyori.yosbase.dev/pico/) の音声モデル（996バイト）を使用しています。計算方式は [MSX版](https://github.com/ksasao/koyori-tts-pico-for-msx) をもとにC++へ移植しました。
 
 > [!NOTE]
-> 非公式の移植版であり、Koyori-TTSの作者による公認および保証はありません。動作はATmega328Pの命令シミュレータで確認しており、実機と回路は未確認です。
+> 非公式の移植版であり、Koyori-TTSの作者による公認および保証はありません。動作はATmega328PとATmega32U4の命令シミュレータで確認しており、実機と回路は未確認です。
 
 ```cpp
 #include <KoyoriPico.h>
@@ -17,6 +17,8 @@ void setup() {
 
 void loop() {}
 ```
+
+同じスケッチを、Uno R3、Nano、Leonardo、Microで変更せずに使用できます。
 
 ## 1. インストール
 
@@ -118,15 +120,16 @@ PWMの64kHz成分は可聴域より高いため、ローパスフィルターを
 
 | 項目 | 内容 |
 |---|---|
-| 対象 | ATmega328P、16MHz（Arduino Uno R3、Nanoなど） |
+| 対象 | ATmega328P、16MHz（Arduino Uno R3、Nanoなど）<br>ATmega32U4、16MHz（Arduino Leonardo、Microなど） |
 | 音声出力 | D9、PWM 64kHz、標本化周波数8kHz（中点補間により16kHzで更新） |
-| フラッシュ | 12,644バイト（HelloWorld全体） |
-| RAM | 静的領域1,151バイト（HelloWorld全体）、スタック最大約190バイト |
-| CPU使用率 | 再生中38〜58%（測定した文による） |
-| 使用するタイマー | タイマー1（PWM）、タイマー2（16kHzの割り込み） |
+| フラッシュ | Uno 12,656バイト、Leonardo 15,676バイト（HelloWorld全体） |
+| RAM | 静的領域 Uno 1,151バイト、Leonardo 1,289バイト（HelloWorld全体）、スタック最大約190バイト |
+| CPU使用率 | 再生中38〜58%（Unoでの測定。文によって異なる） |
+| 使用するタイマー | タイマー1（PWM）と、16kHzの割り込み用にUnoではタイマー2、Leonardoではタイマー3 |
 
-- Uno R4、Mega、Leonardo、ESP32などには対応していません。
-- Servoライブラリと `tone()` は併用できません。D3、D10、D11の `analogWrite()` は、`begin()` から `end()` までの間は使用できません。
+- Uno R4、Mega、ESP32などには対応していません。
+- Servoライブラリと `tone()` は併用できません。`begin()` から `end()` までの間、UnoではD3、D10、D11、LeonardoではD5、D10の `analogWrite()` を使用できません。
+- Leonardoでは、シリアルモニタを開く前に送った文字は表示されません。起動直後の表示が必要な場合は、`Serial.begin()` の後に `while (!Serial);` を置きます。
 - 再生中に割り込みを約50µs以上禁止すると、音が乱れます。
 - 音素数の上限は、[KoyoriPico.h](src/KoyoriPico.h) の `KOYORI_MAX_PHONES` で変更できます（最大254）。1音素につきRAMを2バイト使用します。
 
@@ -139,7 +142,7 @@ PWMの64kHz成分は可聴域より高いため、ローパスフィルターを
 
 波形は256標本のリングバッファに書き込みます。128標本ずつの2面のうち、一方の再生中に他方を計算します。パルス応答の裾は次の面の先頭57標本に重なるため、その部分の再生が終わるまで重畳加算を待ちます。
 
-PWMの周期は250クロックで、出力の更新間隔1,000クロックのちょうど4分の1です。両者の位相をそろえ、割り込みの遅れが変動しても出力の切り替わる時刻が変わらないようにしています。
+PWMの周期は250クロックで、出力の更新間隔1,000クロックのちょうど4分の1です。両者の位相をそろえ、割り込みの遅れが変動しても出力の切り替わる時刻が変わらないようにしています。割り込みでは、計算済みの値を書き込んでから次の値を計算し、USBなど他の割り込みによる遅れの許容量を確保しています。
 
 推論と余弦変換の詳細は、MSX版の[アルゴリズム解説](https://github.com/ksasao/koyori-tts-pico-for-msx/blob/main/docs/algorithm.md)を参照してください。MSX版との主な違いは次のとおりです。
 
@@ -152,11 +155,11 @@ PWMの周期は250クロックで、出力の更新間隔1,000クロックのち
 
 ## 6. 検証
 
-コンパイルした実行ファイルを、付属の命令シミュレータで動かして確認しました。
+UnoとLeonardo用にコンパイルした実行ファイルを、付属の命令シミュレータで動かして確認しました。Leonardoでは、PCとのUSB通信と1msごとのUSB割り込みも模擬しています。
 
 - **計算結果**: 15文で、MSX版のZ80プログラムを毎フレーム推論に変更した場合の出力と、全標本が一致しました。
 - **処理時間**: 上記のすべてで、再生に間に合わなかったフレームはありませんでした。
-- **出力時刻**: 上記のすべてで、出力の切り替わる間隔は常に1,000クロックでした。
+- **出力時刻**: 上記のすべてで、出力の切り替わる間隔は常に1,000クロックでした。Leonardoで再生中にポートを開くなどのUSBの制御要求が届くと、間隔がまれに16µsずれます。標本の値には影響しません。
 - **原実装との差**: スペクトル包絡の距離は、4例文で1.17〜1.31dBでした（[測定条件](https://github.com/ksasao/koyori-tts-pico-for-msx/blob/main/docs/algorithm.md#72-スペクトル包絡の距離)）。アナログ回路の影響は含みません。
 
 検証は、Node.jsとarduino-cliで再現できます。
@@ -167,7 +170,7 @@ node extras/tools/test.mjs build/SerialSpeech.ino.hex
 node extras/tools/simulate.mjs build/SerialSpeech.ino.hex "こんにちわ" out.wav
 ```
 
-2行目は出力を期待値と照合し、3行目は任意の文の出力をWAVファイルに保存します。[koyori_tables.h](src/koyori_tables.h) は `node extras/tools/gentables.mjs` で生成できます。
+2行目は出力を期待値と照合し、3行目は任意の文の出力をWAVファイルに保存します。Leonardoの場合は、1行目の `uno` を `leonardo` に変更します。[koyori_tables.h](src/koyori_tables.h) は `node extras/tools/gentables.mjs` で生成できます。
 
 ## 7. ライセンス
 

@@ -1,18 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
-// ATmega328P (Arduino Uno) の簡易シミュレータ。クロック数を数え、タイマー0/2、UART、PWM値の書き込みを扱う。
+// ATmega328P (Uno) と ATmega32U4 (Leonardo) の簡易シミュレータ。チップはベクタ表の長さで見分ける。
+// クロック数を数え、タイマー0と16kHzのタイマー (2または3)、UARTまたはUSBシリアル、PWM値の書き込みを扱う。
+// USBは、接続直後に設定とポートのオープンを済ませ、1msごとにSOF割り込みを起こすPCを模したもの。
 import fs from 'node:fs';
 export function loadHex(f){const b=new Uint8Array(32768).fill(255);for(const l of fs.readFileSync(f,'utf8').split(/\r?\n/)){if(l[0]!==':')continue;const h=Buffer.from(l.slice(1),'hex');if(h[3]===0)b.set(h.subarray(4,4+h[0]),h[1]<<8|h[2])}return b}
 export class AVR{
- constructor(flash){this.f=flash;this.w=new Uint16Array(flash.buffer);this.d=new Uint8Array(0x900);this.pc=0;this.t=0;this.op=new Array(0x4000);this.minSP=0x8ff;this.tx=[];this.rx=[];this.pwm=[];this.i=0;this.t0=0;this.t2=0;this.t2next=Infinity;this.t0next=16384;this.rxNext=0;this.onRead=null;this.watch=-1;
-  this.C=this.Z=this.N=this.V=this.S=this.H=this.T=0;this.d[0x5d]=0xff;this.d[0x5e]=8;this.d[0xc0]=0x20;this.bad=null}
+ constructor(flash){this.f=flash;this.w=new Uint16Array(flash.buffer);this.u4=Array.from({length:17},(_,k)=>this.w[52+2*k]).every(x=>x===0x940c);this.ram=this.u4?0xb00:0x900;this.d=new Uint8Array(this.ram);this.pc=0;this.t=0;this.op=new Array(0x4000);this.minSP=this.ram-1;this.usb=null;this.tx=[];this.rx=[];this.pwm=[];this.i=0;this.t0=0;this.t2=0;this.t2next=Infinity;this.t0next=16384;this.rxNext=0;this.onRead=null;this.watch=-1;
+  this.C=this.Z=this.N=this.V=this.S=this.H=this.T=0;this.d[0x5d]=0xff;this.d[0x5e]=this.ram-1>>8;this.d[0xc0]=0x20;this.bad=null}
  get sp(){return this.d[0x5d]|this.d[0x5e]<<8} set sp(v){this.d[0x5d]=v;this.d[0x5e]=v>>8;if(v<this.minSP)this.minSP=v}
  sreg(){return this.C|this.Z<<1|this.N<<2|this.V<<3|this.S<<4|this.H<<5|this.T<<6|this.i<<7}
  setSreg(v){this.C=v&1;this.Z=v>>1&1;this.N=v>>2&1;this.V=v>>3&1;this.S=v>>4&1;this.H=v>>5&1;this.T=v>>6&1;this.i=v>>7&1}
- rd(a){if(a>=0x900)throw Error('範囲外の読み出し '+a.toString(16)+' pc '+(this.pc*2).toString(16));if(a===this.watch)this.onRead(this);
+ // ---- USB (32U4)。端点0: 制御、2: 受信、3: 送信 ----
+ attach(){if(!this.usb)this.usb={sof:this.t+16000,n:0,setup:[],out:[],in:[]}}
+ fill(){const u=this.usb;if(!u.out.length&&this.rx.length)u.out=this.rx.splice(0,64)}
+ usbRd(a){const u=this.usb,e=this.d[0xe9];if(!u)return this.d[a];if(e===2)this.fill();const q=[u.setup,[],u.out,u.in][e]||[];
+  if(a===0xf2)return q.length;if(a===0xf1)return q.shift()||0;return e===0?1|(u.pend?8:0):e===2?(q.length?0x20:0):1|(q.length<64?0x20:0)}
+ usbWr(a,v){const u=this.usb,e=this.d[0xe9];if(!u)return;if(a===0xf1){if(e===3)u.in.push(v);return}
+  if(e===0){if(!(v&8))u.pend=0}else if(!(v&0x80)){if(e===3){this.tx.push(...u.in);u.in=[]}else if(e===2)u.out=[]}}
+ usbPoll(){const u=this.usb,d=this.d;if(this.t>=u.sof){u.sof+=16000;u.n++;if(u.n===2)d[0xe1]|=8;else if(u.n>2)d[0xe1]|=4;
+   const s={5:[0,9,1,0,0,0,0,0],8:[0x21,0x22,3,0,0,0,0,0]}[u.n]||(this.ctl&&u.n%this.ctl===0?[0x21,0x22,3,0,0,0,0,0]:null);if(s){u.setup=s;u.pend=1}}
+  if(d[0xe1]&d[0xe2]){this.irq(0x14);return 1}if(u.pend){this.irq(0x16);return 1}return 0}
+ rd(a){if(a>=this.ram)throw Error('範囲外の読み出し '+a.toString(16)+' pc '+(this.pc*2).toString(16));if(a===this.watch)this.onRead(this);
+  if(this.u4){if(a===0x49)return this.d[a]|1;if(a===0xe8||a===0xf1||a===0xf2)return this.usbRd(a)}
   switch(a){case 0x5f:return this.sreg();case 0x46:return Math.floor(this.t/64)&255;case 0x35:return this.t>=this.t0next?1:0;case 0xc6:{this.d[0xc0]&=0x7f;return this.d[0xc6]}case 0xc0:return this.d[0xc0]|0x60}return this.d[a]}
- wr(a,v){if(a>=0x900||a<0)throw Error('範囲外の書き込み '+a.toString(16)+' pc '+(this.pc*2).toString(16));
-  switch(a){case 0x5f:this.setSreg(v);return;case 0xc6:this.tx.push(v);return;case 0x88:this.pwm.push([this.t,v]);break;case 0xb2:this.t2next=this.t+(this.d[0xb3]+1-v)*8;break;case 0x37:return;case 0x84:this.t1zero=this.t+1-v;break;
-   case 0xb3:this.t2next=this.t+(v+1)*8;break;case 0xc0:return}this.d[a]=v;if(a===0x5d||a===0x5e){const s=this.sp;if(s<this.minSP&&s>0x100)this.minSP=s}}
+ wr(a,v){if(a>=this.ram||a<0)throw Error('範囲外の書き込み '+a.toString(16)+' pc '+(this.pc*2).toString(16));
+  if(this.u4)switch(a){case 0xe8:case 0xf1:this.usbWr(a,v);return;case 0xe1:this.d[a]&=v;return;case 0xe2:this.d[a]=v;if(v)this.attach();return;case 0x38:return;
+   case 0x94:this.t2next=this.t+(this.d[0x98]|this.d[0x99]<<8)+1-(this.d[0x95]<<8|v);break}
+  switch(a){case 0x5f:this.setSreg(v);return;case 0xc6:this.tx.push(v);return;case 0x88:this.pwm.push([this.t,v]);break;case 0xb2:if(!this.u4)this.t2next=this.t+(this.d[0xb3]+1-v)*8;break;case 0x37:return;case 0x84:this.t1zero=this.t+1-v;break;
+   case 0xb3:if(!this.u4)this.t2next=this.t+(v+1)*8;break;case 0xc0:return}this.d[a]=v;if(a===0x5d||a===0x5e){const s=this.sp;if(s<this.minSP&&s>0x100)this.minSP=s}}
  push(v){const s=this.sp;if(s<0x100)throw Error('スタックあふれ');this.d[s]=v;this.sp=s-1} pop(){const s=this.sp+1;this.sp=s;return this.d[s]}
  pushPC(p){this.push(p&255);this.push(p>>8)} popPC(){const h=this.pop();return h<<8|this.pop()}
  fl(r){this.N=r>>7&1;this.Z=r===0?1:0;this.S=this.N^this.V}
@@ -21,7 +36,10 @@ export class AVR{
  logic(r){this.V=0;this.fl(r);return r}
  irq(v){this.isr=1;this.pushPC(this.pc);this.i=0;this.pc=v;this.t+=4}
  poll(){ // 割り込み
-  const d=this.d;if(d[0x70]&2&&this.t>=this.t2next){this.t2next+=(d[0xb3]+1)*8;this.irq(0x0e);return}
+  const d=this.d;if(this.u4){if(this.usb&&this.usbPoll())return;
+   if(this.t>=this.t0next&&d[0x6e]&1){this.t0next+=16384;this.irq(0x2e);return}
+   if(this.t>=this.t2next){this.t2next+=(d[0x98]|d[0x99]<<8)+1;if(d[0x71]&2)this.irq(0x40)}return}
+  if(d[0x70]&2&&this.t>=this.t2next){this.t2next+=(d[0xb3]+1)*8;this.irq(0x0e);return}
   if(this.t>=this.t2next&&!(d[0x70]&2))this.t2next+=(d[0xb3]+1)*8;
   if(this.t>=this.t0next){if(d[0x6e]&1){this.t0next+=16384;this.irq(0x20);return}}
   if(this.rx.length&&this.t>=this.rxNext&&d[0xc1]&0x80){d[0xc6]=this.rx.shift();d[0xc0]|=0x80;this.rxNext=this.t+1389;this.irq(0x24);return}
