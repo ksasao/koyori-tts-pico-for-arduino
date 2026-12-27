@@ -4,6 +4,8 @@ Arduino Uno R3やLeonardo単体で日本語を読み上げる音声合成ライ�
 
 [Koyori-TTS Pico](https://koyori.yosbase.dev/pico/) の音声モデル（996バイト）を使用しています。計算方式は [MSX版](https://github.com/ksasao/koyori-tts-pico-for-msx) をもとにC++へ移植しました。
 
+**実行例**: [Arduino Leonardoでの動作（Xの投稿）](https://x.com/ksasao/status/2137326714992951712)
+
 > [!NOTE]
 > 非公式の移植版であり、Koyori-TTSの作者による公認および保証はありません。動作はATmega328PとATmega32U4の命令シミュレータで確認しています。実機では、Arduino Leonardoと[イヤホン回路](#31-イヤホン出力最小構成)で発声を確認しました。Uno R3の実機とスピーカー回路は未確認です。
 
